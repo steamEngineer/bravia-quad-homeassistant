@@ -802,26 +802,35 @@ class BraviaGrpcClientAsync:
         kind: str,
         payload: bool | int | str | None,
     ) -> bool:
-        """Execute ExecCommand using a denormalize_for_exec kind/payload pair."""
+        """
+        Execute ExecCommand using a denormalize_for_exec kind/payload pair.
+
+        A successful write also updates ``notify_state``. The device confirms it
+        on the notify stream only later, and never for notify-only paths, so
+        entities would otherwise show the previous value again.
+        """
+        if payload is None:
+            return False
+        before = self._client.notify_state.get(command_path)
+        value: bool | int | str
         if kind == "bool_value":
-            if not isinstance(payload, bool):
-                if payload is None:
-                    return False
-                bool_payload = bool(payload)
-            else:
-                bool_payload = payload
-            return await self.async_exec_command(command_path, bool_value=bool_payload)
-        if kind == "int_value":
-            if payload is None:
-                return False
-            return await self.async_exec_command(command_path, int_value=int(payload))
-        if kind == "string_value":
-            if payload is None:
-                return False
-            return await self.async_exec_command(
-                command_path, string_value=str(payload)
-            )
-        return False
+            value = bool(payload)
+            ok = await self.async_exec_command(command_path, bool_value=value)
+        elif kind == "int_value":
+            value = int(payload)
+            ok = await self.async_exec_command(command_path, int_value=value)
+        elif kind == "string_value":
+            value = str(payload)
+            ok = await self.async_exec_command(command_path, string_value=value)
+        else:
+            return False
+        if not ok:
+            return False
+        # A value that arrived meanwhile is the device's own answer: keep it.
+        current = self._client.notify_state.get(command_path)
+        if current is None or current == before:
+            self.merge_notify_cache({command_path: value})
+        return True
 
     async def async_start_notify(self) -> None:
         """Start background connection manager (notify stream + auto-reconnect)."""
