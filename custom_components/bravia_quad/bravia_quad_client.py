@@ -231,8 +231,9 @@ class BraviaQuadClient:
             if value is not None:
                 self._power_state = value
                 return True
-        except (OSError, ConnectionError):
-            _LOGGER.exception("Test connection failed")
+        except OSError as err:
+            # The caller reports it: setup is retried, the config flow shows it.
+            _LOGGER.debug("Test connection failed: %s", err)
         return False
 
     async def async_send_command(

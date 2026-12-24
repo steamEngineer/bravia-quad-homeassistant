@@ -162,11 +162,11 @@ class BraviaQuadBassLevelSelect(BraviaQuadNotificationMixin, SelectEntity):
                     "subwoofer detected, reloading integration",
                     bass_level,
                 )
-                await self._trigger_subwoofer_reload()
+                self._trigger_subwoofer_reload()
         except (ValueError, TypeError):
             _LOGGER.warning("Invalid bass level notification value: %s", value)
 
-    async def _trigger_subwoofer_reload(self) -> None:
+    def _trigger_subwoofer_reload(self) -> None:
         """Update subwoofer detection and reload integration."""
         # Remove this select entity from registry
         entity_registry = er.async_get(self._hass)
@@ -184,8 +184,9 @@ class BraviaQuadBassLevelSelect(BraviaQuadNotificationMixin, SelectEntity):
         new_data = {**self._entry.data, CONF_HAS_SUBWOOFER: True}
         self._hass.config_entries.async_update_entry(self._entry, data=new_data)
 
-        # Reload the integration to recreate entities
-        await self._hass.config_entries.async_reload(self._entry.entry_id)
+        # Recreate the entities. This runs in the listener task of the client, which
+        # the reload cancels and waits for, so it cannot wait for the reload itself.
+        self._hass.config_entries.async_schedule_reload(self._entry.entry_id)
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
