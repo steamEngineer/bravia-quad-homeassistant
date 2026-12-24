@@ -240,7 +240,17 @@ async def test_update_entity_in_progress_after_install(
 
     state = hass.states.get(ENTITY_ID)
     assert state is not None
-    assert state.attributes["in_progress"] is not False
+    assert state.attributes["in_progress"] is True
+    assert state.attributes["update_percentage"] == 0
+
+    entity = hass.data["update"].get_entity(ENTITY_ID)
+    entity._install_started_at -= entity._fw_update_estimate_sec / 2
+    assert entity.in_progress is True
+    assert entity.update_percentage == 50
+
+    entity._install_started_at -= entity._fw_update_estimate_sec
+    assert entity.in_progress is False
+    assert entity.update_percentage is None
 
 
 @pytest.mark.usefixtures("init_integration")

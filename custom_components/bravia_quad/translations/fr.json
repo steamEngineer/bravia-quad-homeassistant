@@ -422,6 +422,9 @@
       },
       "unavailable_entities": {
         "name": "Entités indisponibles"
+      },
+      "serial_number": {
+        "name": "Numéro de série"
       }
     }
   },

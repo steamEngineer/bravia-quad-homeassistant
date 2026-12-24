@@ -490,3 +490,35 @@ async def test_device_details_cache_expires(
     result2 = await http_client.async_get_device_details()
     assert result2.device_name == "Room A"
     assert mock_session.post.call_count == 2
+
+
+@pytest.mark.parametrize("answer", [ValueError("not JSON"), ["not", "an", "object"]])
+async def test_invalid_response_is_a_failed_request(
+    http_client: BraviaHttpClient, mock_session: MagicMock, answer: object
+) -> None:
+    """An error page or a truncated answer must not raise in the entities."""
+    context = _mock_post_response({})
+    response = context.__aenter__.return_value
+    if isinstance(answer, Exception):
+        response.json.side_effect = answer
+    else:
+        response.json.return_value = answer
+    mock_session.post.return_value = context
+
+    assert await http_client.async_probe_reachable() is False
+    assert await http_client.async_get_system_info() == SystemInfo()
+    assert await http_client.async_get_device_details() == DeviceDetails()
+    assert await http_client.async_check_firmware_update() is FirmwareUpdateStatus.ERROR
+    assert await http_client.async_request_firmware_update() is False
+
+
+async def test_failed_device_details_are_shared_by_the_sensors(
+    http_client: BraviaHttpClient, mock_session: MagicMock
+) -> None:
+    """Each sensor would otherwise wait for a timeout of its own."""
+    mock_session.post.side_effect = TimeoutError
+
+    for _ in range(5):
+        assert await http_client.async_get_device_details() == DeviceDetails()
+
+    mock_session.post.assert_called_once()

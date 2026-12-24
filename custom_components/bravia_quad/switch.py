@@ -175,8 +175,8 @@ class BraviaQuadPowerSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             power_state = await self._client.async_get_power()
             self._attr_is_on = power_state == POWER_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update power state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update power state: %s", err)
 
 
 class BraviaQuadHdmiCecSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -223,8 +223,8 @@ class BraviaQuadHdmiCecSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             hdmi_cec_state = await self._client.async_get_hdmi_cec()
             self._attr_is_on = hdmi_cec_state == HDMI_CEC_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update HDMI CEC state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update HDMI CEC state: %s", err)
 
 
 class BraviaQuadAutoStandbySwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -271,8 +271,8 @@ class BraviaQuadAutoStandbySwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             auto_standby_state = await self._client.async_get_auto_standby()
             self._attr_is_on = auto_standby_state == AUTO_STANDBY_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update auto standby state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update auto standby state: %s", err)
 
 
 class BraviaQuadVoiceEnhancerSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -319,8 +319,8 @@ class BraviaQuadVoiceEnhancerSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             voice_enhancer_state = await self._client.async_get_voice_enhancer()
             self._attr_is_on = voice_enhancer_state == VOICE_ENHANCER_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update voice enhancer state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update voice enhancer state: %s", err)
 
 
 class BraviaQuadSoundFieldSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -367,8 +367,8 @@ class BraviaQuadSoundFieldSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             sound_field_state = await self._client.async_get_sound_field()
             self._attr_is_on = sound_field_state == SOUND_FIELD_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update sound field state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update sound field state: %s", err)
 
 
 class BraviaQuadNightModeSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -415,8 +415,8 @@ class BraviaQuadNightModeSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             night_mode_state = await self._client.async_get_night_mode()
             self._attr_is_on = night_mode_state == NIGHT_MODE_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update night mode state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update night mode state: %s", err)
 
 
 class BraviaQuadAdvancedAutoVolumeSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -464,8 +464,8 @@ class BraviaQuadAdvancedAutoVolumeSwitch(BraviaQuadNotificationMixin, SwitchEnti
         try:
             aav_state = await self._client.async_get_aav()
             self._attr_is_on = aav_state == AAV_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update Advanced Auto Volume state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update Advanced Auto Volume state: %s", err)
 
 
 class BraviaQuadAutoUpdateSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -546,8 +546,8 @@ class BraviaQuadAutoUpdateSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             value = await self._client.async_get_auto_update()
             self._attr_is_on = value == AUTO_UPDATE_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update auto update state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update auto update state: %s", err)
 
 
 class BraviaQuadNetBtStandbySwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -628,8 +628,8 @@ class BraviaQuadNetBtStandbySwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             value = await self._client.async_get_net_bt_standby()
             self._attr_is_on = value == NET_BT_STANDBY_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update network/Bluetooth standby state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update network/Bluetooth standby state: %s", err)
 
 
 class BraviaQuadVoiceZoomSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -684,8 +684,8 @@ class BraviaQuadVoiceZoomSwitch(BraviaQuadNotificationMixin, SwitchEntity):
         try:
             value = await self._client.async_get_voice_zoom()
             self._attr_is_on = value == VOICE_ZOOM_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update voice zoom state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update voice zoom state: %s", err)
 
 
 class BraviaQuadExternalControlSwitch(BraviaQuadNotificationMixin, SwitchEntity):
@@ -767,5 +767,5 @@ class BraviaQuadExternalControlSwitch(BraviaQuadNotificationMixin, SwitchEntity)
         try:
             value = await self._client.async_get_external_control()
             self._attr_is_on = value == EXTERNAL_CONTROL_ON
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update external control state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update external control state: %s", err)
