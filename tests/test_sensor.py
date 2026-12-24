@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.const import Platform
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_component import async_update_entity
 
+from custom_components.bravia_quad import BraviaQuadData
 from custom_components.bravia_quad.bravia_http_client import DeviceDetails
 from custom_components.bravia_quad.const import DOMAIN, TRANSPORT_GRPC, TRANSPORT_TCP
-from custom_components.bravia_quad.sensor import http_sensor_descriptions
+from custom_components.bravia_quad.sensor import (
+    async_setup_entry,
+    http_sensor_descriptions,
+)
 from custom_components.bravia_quad.transport import GRPC_PATH_MAC_WIRED
 
 from .conftest import get_entity_id_by_unique_id_suffix
 
 if TYPE_CHECKING:
-    from unittest.mock import MagicMock
-
+    from homeassistant.components.sensor import SensorEntity
     from homeassistant.core import HomeAssistant
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -49,8 +52,8 @@ def test_http_mac_wired_omitted_when_grpc_caps_lack_wired_path() -> None:
     assert "internet" in keys
 
 
-def test_http_mac_wired_kept_when_grpc_caps_include_wired_path() -> None:
-    """Quad-shaped caps: HTTP wired MAC remains when the gRPC path is advertised."""
+def test_http_mac_wired_omitted_when_grpc_sensor_covers_it() -> None:
+    """Quad-shaped caps: the mapped gRPC sensor already owns this unique ID."""
     keys = {
         d.key
         for d in http_sensor_descriptions(
@@ -58,7 +61,38 @@ def test_http_mac_wired_kept_when_grpc_caps_include_wired_path() -> None:
             capability_paths=frozenset({GRPC_PATH_MAC_WIRED}),
         )
     }
-    assert "mac_wired" in keys
+    assert "mac_wired" not in keys
+    assert "mac_wireless" in keys
+
+
+@pytest.mark.parametrize(
+    "capability_paths",
+    [None, frozenset(), frozenset({GRPC_PATH_MAC_WIRED})],
+    ids=["caps_unknown", "no_wired_path", "wired_path"],
+)
+async def test_grpc_sensor_unique_ids_do_not_clash(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    grpc_client: MagicMock,
+    capability_paths: frozenset[str] | None,
+) -> None:
+    """HA drops a second entity with the same unique ID and logs an error."""
+    mock_config_entry.add_to_hass(hass)
+    grpc_client.capability_paths = capability_paths
+    http_client = MagicMock(reachable=True)
+    mock_config_entry.runtime_data = BraviaQuadData(
+        transport=TRANSPORT_GRPC, http_client=http_client, grpc_client=grpc_client
+    )
+    added: list[SensorEntity] = []
+
+    await async_setup_entry(
+        hass, mock_config_entry, lambda entities, **_kwargs: added.extend(entities)
+    )
+
+    unique_ids = [entity.unique_id for entity in added]
+    assert len(unique_ids) == len(set(unique_ids))
+    wired = f"{mock_config_entry.unique_id}_mac_wired"
+    assert (wired in unique_ids) is (capability_paths != frozenset())
 
 
 def test_http_mac_wired_kept_on_caps_soft_fallback() -> None:

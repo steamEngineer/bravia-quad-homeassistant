@@ -71,7 +71,7 @@ from .grpc_value_normalize import (
     path_is_omit_zero_int,
 )
 from .helpers import (
-    persist_notify_only_restore_state,
+    last_value_restore_data,
     restore_last_select_option,
     restore_last_switch_state,
     restore_notify_only_select,
@@ -81,6 +81,7 @@ from .transport import GRPC_PATH_SW_STATUS, subwoofer_currently_linked
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
+    from homeassistant.helpers.restore_state import RestoredExtraData
     from pybravia_connect import CapabilityMeta
 
     from . import BraviaQuadConfigEntry
@@ -267,18 +268,12 @@ class BraviaGrpcMappedSwitch(
         self._sync_from_notify()
         self.async_write_ha_state()
 
-    async def async_will_remove_from_hass(self) -> None:
-        """Persist restore state for notify-only paths."""
-        await super().async_will_remove_from_hass()
-        if grpc_path_needs_ha_restore(self._grpc_path):
-            state = (
-                "on"
-                if self._attr_is_on
-                else "off"
-                if self._attr_is_on is False
-                else None
-            )
-            persist_notify_only_restore_state(self, state)
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData | None:
+        """Keep the last good value of paths the device does not report back."""
+        if self._attr_is_on is None or not grpc_path_needs_ha_restore(self._grpc_path):
+            return None
+        return last_value_restore_data("on" if self._attr_is_on else "off")
 
 
 _PLAYBACK_SELECT_PATHS = frozenset({"playback_control.function"})
@@ -373,11 +368,12 @@ class BraviaGrpcMappedSelect(
             self._attr_options = [*self._attr_options, option]
         self._attr_current_option = option
 
-    async def async_will_remove_from_hass(self) -> None:
-        """Persist restore state for notify-only paths."""
-        await super().async_will_remove_from_hass()
-        if grpc_path_needs_ha_restore(self._grpc_path):
-            persist_notify_only_restore_state(self, self._attr_current_option)
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData | None:
+        """Keep the last good value of paths the device does not report back."""
+        if not grpc_path_needs_ha_restore(self._grpc_path):
+            return None
+        return last_value_restore_data(self._attr_current_option)
 
 
 class BraviaGrpcMappedNumber(BraviaGrpcFeatureAvailabilityMixin, NumberEntity):
