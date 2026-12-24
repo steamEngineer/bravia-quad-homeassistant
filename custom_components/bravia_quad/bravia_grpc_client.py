@@ -107,6 +107,12 @@ class BraviaGrpcClientAsync:
         # crash the device's gRPC daemon (needs a power cycle to recover). One
         # session RPC at a time; they are near-instant, so this is imperceptible.
         self._session_lock = asyncio.Lock()
+        # Rebuilding the session closes the channel under everyone else, so only
+        # one rebuild runs at a time. The counter tells a caller that waited for
+        # the lock that its broken session has already been dealt with.
+        self._restore_lock = asyncio.Lock()
+        self._session_generation = 0
+        self._connect_failure_logged = False
         self._state_callbacks: list[Callable[[NotifyStateUpdate], None]] = []
         self._reconnect_callback: ReconnectCallback | None = None
         self._refresh_keys_callback: RefreshKeysCallback | None = None
@@ -127,6 +133,7 @@ class BraviaGrpcClientAsync:
         self._persist_feature_reasons_task: asyncio.Task[None] | None = None
         self._notify_restore_event = asyncio.Event()
         self._light_reconnect_event = asyncio.Event()
+        self._session_replaced_event = asyncio.Event()
 
     def configure_feature_unavailable_persistence(
         self,
@@ -347,7 +354,7 @@ class BraviaGrpcClientAsync:
         )
         if grpc_port_status == errno.ECONNREFUSED:
             self._transport_error = True
-            _LOGGER.error(
+            self._log_connect_failure(
                 "gRPC port %s:%s connection refused (device not listening; "
                 "HTTP/TCP may still be reachable)",
                 self.host,
@@ -367,25 +374,28 @@ class BraviaGrpcClientAsync:
                     "session_key": self.session_key,
                 },
             )
-        except BraviaConnectionError:
+        except BraviaConnectionError as err:
             self._transport_error = True
-            _LOGGER.exception(
-                "gRPC unavailable at %s:%s",
-                self.host,
-                self.port,
+            self._log_connect_failure(
+                "gRPC unavailable at %s:%s: %s", self.host, self.port, err
             )
             return False
-        except AuthError:
-            _LOGGER.exception(
-                "gRPC authentication failed for %s:%s",
-                self.host,
-                self.port,
+        except AuthError as err:
+            self._log_connect_failure(
+                "gRPC authentication failed for %s:%s: %s", self.host, self.port, err
             )
             return False
 
+        self._connect_failure_logged = False
         self._set_connected(connected=True)
         self._debug("Authenticated with %s:%s", self.host, self.port)
         return True
+
+    def _log_connect_failure(self, msg: str, *args: object) -> None:
+        """Warn on the first failed attempt only; the reconnect loop keeps trying."""
+        level = logging.DEBUG if self._connect_failure_logged else logging.WARNING
+        self._connect_failure_logged = True
+        _LOGGER.log(level, msg, *args)
 
     def _cancel_seeds_refresh(self) -> None:
         """Cancel a pending debounced Seeds refresh."""
@@ -467,15 +477,16 @@ class BraviaGrpcClientAsync:
         self._notify_restore_event.set()
         self._light_reconnect_event.set()
         self._cancel_seeds_refresh()
+        # Close first so that an RPC in flight fails instead of holding us up.
+        await asyncio.to_thread(self._client.stop_notify)
+        await asyncio.to_thread(self._client.close)
         if self._notify_task and not self._notify_task.done():
-            await asyncio.to_thread(self._client.stop_notify)
-            await asyncio.to_thread(self._client.close)
             self._notify_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._notify_task
-            self._notify_task = None
-        else:
-            await asyncio.to_thread(self._client.stop_notify)
+        self._notify_task = None
+        # A restore started by a failed command may have opened a new channel.
+        async with self._restore_lock:
             await asyncio.to_thread(self._client.close)
         self._set_connected(connected=False)
 
@@ -734,10 +745,22 @@ class BraviaGrpcClientAsync:
         string_value: str | None = None,
         int_value: int | None = None,
         bool_value: bool | None = None,
+        restore_on_failure: bool = True,
     ) -> bool:
-        """Execute ExecCommandWithAuth."""
+        """
+        Execute ExecCommandWithAuth.
+
+        A failed command usually means a stale session, so by default the session
+        is rebuilt and the command retried once. Callers that already run inside
+        a restore must pass ``restore_on_failure=False``.
+        """
+        if restore_on_failure and self._restore_lock.locked():
+            # E.g. the next command of a scene: use the session being set up.
+            async with self._restore_lock:
+                pass
         if not self._connected:
             return False
+        generation = self._session_generation
 
         def _run() -> bool:
             return self._client.exec_command(
@@ -757,8 +780,8 @@ class BraviaGrpcClientAsync:
             bool_value,
         )
         # Serialize the GetSessionRandom + write against other session RPCs. Do
-        # NOT hold it across _async_restore_session below (re-enters this method
-        # via external-control enable; asyncio.Lock is not reentrant -> deadlock).
+        # NOT hold it across _async_restore_session below (it runs session RPCs of
+        # its own; asyncio.Lock is not reentrant -> deadlock).
         async with self._session_lock:
             ok = await asyncio.to_thread(_run)
         if ok:
@@ -779,7 +802,7 @@ class BraviaGrpcClientAsync:
                 command_path,
                 context,
             )
-            if await self._async_restore_session():
+            if restore_on_failure and await self._async_restore_session(generation):
                 self._debug(
                     "ExecCommand %s retrying after session restore",
                     command_path,
@@ -850,39 +873,43 @@ class BraviaGrpcClientAsync:
         delay = RECONNECT_INITIAL_DELAY
         try:
             while not self._notify_stop.is_set():
-                if not self._connected:
-                    self._debug("Restoring gRPC session to %s", self.host)
-                    if await self._async_restore_session():
+                try:
+                    if not self._connected:
+                        self._debug("Restoring gRPC session to %s", self.host)
+                        if not await self._async_restore_session(
+                            self._session_generation
+                        ):
+                            self._debug(
+                                "gRPC reconnect to %s failed; retry in %ds",
+                                self.host,
+                                delay,
+                            )
+                            await self._async_wait(delay)
+                            delay = min(delay * 2, RECONNECT_MAX_DELAY)
+                            continue
                         delay = RECONNECT_INITIAL_DELAY
-                    else:
-                        _LOGGER.warning(
-                            "gRPC reconnect to %s failed; retry in %ds",
-                            self.host,
-                            delay,
-                        )
-                        await self._async_wait(delay)
-                        delay = min(delay * 2, RECONNECT_MAX_DELAY)
+
+                    if not await self._run_notify_bridge():
+                        # Stopped, or a failed command already rebuilt the
+                        # session: go round and attach to the new one.
                         continue
 
-                await self._run_notify_bridge()
-
-                if self._notify_stop.is_set():
-                    break
-
+                    _LOGGER.warning(
+                        "gRPC session lost on %s (%s); reconnect in %ds",
+                        self.host,
+                        _session_lost_reason(self.last_rpc_error),
+                        delay,
+                    )
+                except Exception:
+                    # This task is the only thing that brings the entities back.
+                    _LOGGER.exception(
+                        "Unexpected gRPC session error on %s; reconnect in %ds",
+                        self.host,
+                        delay,
+                    )
                 self._set_connected(connected=False)
                 await asyncio.to_thread(self._client.stop_notify)
                 await asyncio.to_thread(self._client.close)
-                self._debug(
-                    "Notify connection lost on %s; reconnect scheduled in %ds",
-                    self.host,
-                    delay,
-                )
-                _LOGGER.warning(
-                    "gRPC session lost on %s (%s); reconnect in %ds",
-                    self.host,
-                    _session_lost_reason(self.last_rpc_error),
-                    delay,
-                )
                 await self._async_wait(delay)
                 delay = min(delay * 2, RECONNECT_MAX_DELAY)
         except asyncio.CancelledError:
@@ -896,7 +923,34 @@ class BraviaGrpcClientAsync:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._notify_stop.wait(), timeout=seconds)
 
-    async def _async_restore_session(self) -> bool:
+    async def _async_restore_session(self, broken_generation: int) -> bool:
+        """
+        Replace the session *broken_generation*; return whether one is up.
+
+        Several commands can fail on the same stale session, and the connection
+        manager may notice at the same moment. The first caller rebuilds it, the
+        others wait and share the result.
+        """
+        async with self._restore_lock:
+            if self._notify_stop.is_set():
+                return False
+            if broken_generation != self._session_generation:
+                return self._connected
+            try:
+                restored = await self._async_rebuild_session()
+            finally:
+                self._session_generation += 1
+                # The notify stream ended together with the old channel.
+                self._session_replaced_event.set()
+
+        if restored and self._reconnect_callback is not None:
+            try:
+                await self._reconnect_callback()
+            except Exception:
+                _LOGGER.exception("gRPC reconnect callback failed")
+        return restored
+
+    async def _async_rebuild_session(self) -> bool:
         """Reconnect, authenticate, snapshot seed, and refresh entity callbacks."""
         await asyncio.to_thread(self._client.stop_notify)
         await asyncio.to_thread(self._client.close)
@@ -912,6 +966,9 @@ class BraviaGrpcClientAsync:
                     return False
             else:
                 return False
+
+        if self._notify_stop.is_set():
+            return False
 
         await self.async_fetch_capabilities()
 
@@ -933,11 +990,6 @@ class BraviaGrpcClientAsync:
             )
         await self.async_backfill_entity_paths()
         self._dispatch_snapshot_callbacks()
-        if self._reconnect_callback is not None:
-            try:
-                await self._reconnect_callback()
-            except Exception:
-                _LOGGER.exception("gRPC reconnect callback failed")
         return True
 
     async def _async_light_reconnect(self) -> None:
@@ -970,11 +1022,14 @@ class BraviaGrpcClientAsync:
         """Public entry: refresh entities from cached notify_state."""
         self._dispatch_snapshot_callbacks()
 
-    async def _run_notify_bridge(self) -> None:
-        """Bridge library start_notify callbacks into the HA event loop."""
+    async def _run_notify_bridge(self) -> bool:
+        """
+        Bridge library start_notify callbacks into the HA event loop.
+
+        Returns True when the stream was lost and the session must be restored,
+        False when the client is stopping or the session was replaced meanwhile.
+        """
         loop = asyncio.get_running_loop()
-        self._notify_restore_event.clear()
-        self._light_reconnect_event.clear()
 
         def on_delta(path: str, value: Any) -> None:
             update = NotifyStateUpdate(path=path, value=value)
@@ -1002,35 +1057,49 @@ class BraviaGrpcClientAsync:
         def on_reconnect() -> None:
             loop.call_soon_threadsafe(self._light_reconnect_event.set)
 
-        await asyncio.to_thread(
-            self._client.start_notify,
-            on_delta,
-            on_connection_lost,
-            on_reconnect,
-        )
+        # Attach to a finished session, never to one that is being rebuilt.
+        async with self._restore_lock:
+            if self._notify_stop.is_set() or not self._connected:
+                return False
+            self._notify_restore_event.clear()
+            self._light_reconnect_event.clear()
+            self._session_replaced_event.clear()
+            await asyncio.to_thread(
+                self._client.start_notify,
+                on_delta,
+                on_connection_lost,
+                on_reconnect,
+            )
 
         while not self._notify_stop.is_set():
-            restore_waiter = asyncio.create_task(self._notify_restore_event.wait())
-            light_waiter = asyncio.create_task(self._light_reconnect_event.wait())
-            stop_waiter = asyncio.create_task(self._notify_stop.wait())
-            done, pending = await asyncio.wait(
-                {restore_waiter, light_waiter, stop_waiter},
-                return_when=asyncio.FIRST_COMPLETED,
+            await self._async_wait_for_any(
+                self._notify_stop,
+                self._session_replaced_event,
+                self._notify_restore_event,
+                self._light_reconnect_event,
             )
-            for task in pending:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-            if stop_waiter in done or self._notify_stop.is_set():
+            if self._notify_stop.is_set():
+                break
+            if self._session_replaced_event.is_set():
+                return False
+            if self._notify_restore_event.is_set():
                 await asyncio.to_thread(self._client.stop_notify)
-                return
-            if restore_waiter in done:
-                self._notify_restore_event.clear()
-                await asyncio.to_thread(self._client.stop_notify)
-                return
-            if light_waiter in done:
-                self._light_reconnect_event.clear()
-                await self._async_light_reconnect()
+                return True
+            self._light_reconnect_event.clear()
+            await self._async_light_reconnect()
+
+        await asyncio.to_thread(self._client.stop_notify)
+        return False
+
+    @staticmethod
+    async def _async_wait_for_any(*events: asyncio.Event) -> None:
+        """Wait until one of *events* is set, without leaving waiters behind."""
+        waiters = [asyncio.create_task(event.wait()) for event in events]
+        try:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
 
     async def async_iter_notifications(self) -> AsyncIterator[NotifyStateUpdate]:
         """Async iterator over state notifications (for scripts/tests)."""

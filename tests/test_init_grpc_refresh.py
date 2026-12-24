@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import ClientConnectionError
 from homeassistant.const import CONF_HOST
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from pybravia_connect import CredentialsRefreshError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.bravia_quad.const import (
@@ -184,3 +186,141 @@ async def test_setup_grpc_skips_key_refresh_on_transport_error(
     mock_refresh.assert_not_awaited()
     mock_client.update_keys.assert_not_called()
     assert mock_client.async_connect.await_count == 1
+
+
+CLOUD_DOWN = (
+    ClientConnectionError("no route"),
+    TimeoutError(),
+    CredentialsRefreshError("server error", status=503),
+    CredentialsRefreshError("rate limited", status=429),
+)
+
+
+async def _setup(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    client: MagicMock,
+    *,
+    refresh_error: Exception,
+) -> AsyncMock:
+    """Set up the client with a failing key refresh; return the refresh mock."""
+    refresh = AsyncMock(side_effect=refresh_error)
+    with (
+        patch(
+            "custom_components.bravia_quad.grpc_refresh.async_refresh_credentials",
+            new=refresh,
+        ),
+        patch(
+            "custom_components.bravia_quad.grpc_refresh.BraviaGrpcClientAsync.from_keys_json",
+            return_value=client,
+        ),
+    ):
+        await async_setup_grpc_client(hass, entry)
+    return refresh
+
+
+@pytest.mark.parametrize("error", CLOUD_DOWN, ids=lambda err: repr(err))
+async def test_setup_retries_when_cloud_is_unavailable(
+    hass: HomeAssistant, grpc_config_entry: MockConfigEntry, error: Exception
+) -> None:
+    """A Sony outage is no reason to ask the user to sign in again."""
+    grpc_config_entry.add_to_hass(hass)
+    client = _grpc_client_mock(connect_results=[False])
+
+    with pytest.raises(ConfigEntryNotReady):
+        await _setup(hass, grpc_config_entry, client, refresh_error=error)
+
+    client.async_disconnect.assert_awaited_once()
+
+
+async def test_setup_asks_for_sign_in_when_sony_rejects_the_token(
+    hass: HomeAssistant, grpc_config_entry: MockConfigEntry
+) -> None:
+    """A refused refresh token needs the user."""
+    grpc_config_entry.add_to_hass(hass)
+    client = _grpc_client_mock(connect_results=[False])
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await _setup(
+            hass,
+            grpc_config_entry,
+            client,
+            refresh_error=CredentialsRefreshError("invalid_grant", status=400),
+        )
+
+    client.async_disconnect.assert_awaited_once()
+
+
+async def test_setup_uses_stored_keys_when_cloud_is_unavailable(
+    hass: HomeAssistant,
+) -> None:
+    """The device is local: due keys are tried before giving up on the cloud."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_HOST: TEST_HOST,
+            CONF_TRANSPORT: TRANSPORT_GRPC,
+            CONF_GRPC_KEYS: json.dumps({**TEST_KEYS, "session_keys_expires_at": 1}),
+        },
+        unique_id="8804927",
+    )
+    entry.add_to_hass(hass)
+    client = _grpc_client_mock(connect_results=[True])
+
+    refresh = await _setup(
+        hass, entry, client, refresh_error=ClientConnectionError("no route")
+    )
+
+    refresh.assert_awaited_once()
+    client.async_start_notify.assert_awaited_once()
+
+
+async def _refresh_during_reconnect(
+    hass: HomeAssistant, entry: MockConfigEntry, error: Exception, *, times: int = 1
+) -> tuple[list[bool], AsyncMock]:
+    """Run the refresh callback that the reconnect loop uses."""
+    entry.add_to_hass(hass)
+    client = _grpc_client_mock(connect_results=[True])
+    with patch(
+        "custom_components.bravia_quad.grpc_refresh.BraviaGrpcClientAsync.from_keys_json",
+        return_value=client,
+    ):
+        await async_setup_grpc_client(hass, entry)
+    callback = client.set_refresh_keys_callback.call_args.args[0]
+    with patch(
+        "custom_components.bravia_quad.grpc_refresh.async_refresh_credentials",
+        new=AsyncMock(side_effect=error),
+    ) as refresh:
+        return [await callback() for _ in range(times)], refresh
+
+
+@pytest.mark.parametrize("error", CLOUD_DOWN, ids=lambda err: repr(err))
+async def test_reconnect_keeps_trying_when_cloud_is_unavailable(
+    hass: HomeAssistant, grpc_config_entry: MockConfigEntry, error: Exception
+) -> None:
+    """The callback reports the failure instead of ending the reconnect loop."""
+    with patch.object(MockConfigEntry, "async_start_reauth") as reauth:
+        results, refresh = await _refresh_during_reconnect(
+            hass, grpc_config_entry, error, times=2
+        )
+
+    assert results == [False, False]
+    assert refresh.await_count == 2
+    reauth.assert_not_called()
+
+
+async def test_reconnect_starts_reauth_once_when_sony_rejects_the_token(
+    hass: HomeAssistant, grpc_config_entry: MockConfigEntry
+) -> None:
+    """Ask the user, then stop sending the refused token to Sony."""
+    with patch.object(MockConfigEntry, "async_start_reauth") as reauth:
+        results, refresh = await _refresh_during_reconnect(
+            hass,
+            grpc_config_entry,
+            CredentialsRefreshError("invalid_grant", status=400),
+            times=3,
+        )
+
+    assert results == [False, False, False]
+    refresh.assert_awaited_once()
+    reauth.assert_called_once()
