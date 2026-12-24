@@ -149,14 +149,19 @@ class BraviaQuadFirmwareUpdate(UpdateEntity):
         return None
 
     @property
-    def in_progress(self) -> bool | int:
-        """Return update progress as a percentage, or False."""
+    def in_progress(self) -> bool:
+        """Return whether an update was started and should still be running."""
+        return self.update_percentage is not None
+
+    @property
+    def update_percentage(self) -> int | None:
+        """Return the estimated progress, or None when no update is running."""
         if self._install_started_at == 0:
-            return False
+            return None
         elapsed = time.monotonic() - self._install_started_at
         estimate = self._fw_update_estimate_sec
         if elapsed >= estimate:
-            return False
+            return None
         return min(int(elapsed / estimate * 100), 99)
 
     @property
@@ -196,7 +201,7 @@ class BraviaQuadFirmwareUpdate(UpdateEntity):
     async def async_update(self) -> None:
         """Poll the device for firmware status."""
         _LOGGER.debug("Polling firmware status")
-        if self.in_progress is not False:
+        if self.in_progress:
             _LOGGER.debug("Skipping poll, install in progress")
             return
 

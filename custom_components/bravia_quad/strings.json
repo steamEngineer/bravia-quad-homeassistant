@@ -117,13 +117,32 @@
     },
     "select": {
       "input": {
-        "name": "Source"
+        "name": "Source",
+        "state": {
+          "tv": "TV (eARC)",
+          "hdmi1": "HDMI",
+          "spotify": "Spotify",
+          "bluetooth": "Bluetooth",
+          "airplay2": "AirPlay",
+          "360racast": "360 Reality Audio Cast",
+          "other": "Other"
+        }
       },
       "bass_level": {
-        "name": "Bass level"
+        "name": "Bass level",
+        "state": {
+          "min": "Min",
+          "mid": "Mid",
+          "max": "Max"
+        }
       },
       "drc": {
-        "name": "Dynamic Range Compressor"
+        "name": "Dynamic Range Compressor",
+        "state": {
+          "auto": "Auto",
+          "on": "On",
+          "off": "Off"
+        }
       },
       "display_brightness": {
         "name": "Display Brightness",
@@ -205,7 +224,12 @@
         }
       },
       "ssm_360_height": {
-        "name": "360SSM height"
+        "name": "360SSM height",
+        "state": {
+          "high": "High",
+          "mid": "Mid",
+          "low": "Low"
+        }
       },
       "stereo_playback": {
         "name": "Stereo playback",
@@ -398,6 +422,9 @@
       },
       "unavailable_entities": {
         "name": "Unavailable Entities"
+      },
+      "serial_number": {
+        "name": "Serial number"
       }
     }
   },
@@ -425,6 +452,12 @@
     },
     "verify_value_mismatch_hint": {
       "message": "Device kept {feature} at {actual} (requested {requested}). {hint}"
+    },
+    "grpc_exec_failed": {
+      "message": "gRPC command failed for {path}"
+    },
+    "grpc_feature_unavailable": {
+      "message": "gRPC command blocked for {path}: {reason}"
     }
   },
   "selector": {

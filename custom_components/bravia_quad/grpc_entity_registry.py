@@ -67,7 +67,7 @@ _BY_TCP_FEATURE: dict[str, tuple[str, str]] = {
     FEATURE_TIMEZONE: ("timezone", "timezone"),
     FEATURE_IP_ADDRESS: ("ip_address", "ip_address"),
     FEATURE_MAC_ADDRESS: ("mac_wired", "mac_wired"),
-    FEATURE_SERIAL_NUMBER: ("device_name", "serial_number"),
+    FEATURE_SERIAL_NUMBER: ("serial_number", "serial_number"),
 }
 
 _BY_GRPC_PATH: dict[str, tuple[str, str]] = {
