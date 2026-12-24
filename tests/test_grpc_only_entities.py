@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.core import HomeAssistant, State
-from homeassistant.helpers.restore_state import StoredState, async_get
+from pytest_homeassistant_custom_component.common import (
+    MockEntityPlatform,
+    mock_restore_cache,
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.bravia_quad.const import DOMAIN
 from custom_components.bravia_quad.grpc_entity_registry import entity_spec_for_path
@@ -19,7 +22,7 @@ from custom_components.bravia_quad.grpc_mapped_entities import (
     mapped_switch_entities,
 )
 from custom_components.bravia_quad.helpers import (
-    persist_notify_only_restore_state,
+    last_value_restore_data,
     restore_notify_only_select,
     restore_notify_only_switch,
 )
@@ -70,11 +73,7 @@ async def test_restore_notify_only_switch_seeds_cache(
     entity._attr_is_on = None
     grpc_client.merge_notify_cache = MagicMock()
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "on"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "on")])
 
     restored = await restore_notify_only_switch(entity, grpc_client, GRPC_PATH_DSEE)
 
@@ -95,11 +94,7 @@ async def test_restore_notify_only_earc_switch_seeds_cache(
     entity._attr_is_on = None
     grpc_client.merge_notify_cache = MagicMock()
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "on"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "on")])
 
     restored = await restore_notify_only_switch(entity, grpc_client, GRPC_PATH_EARC)
 
@@ -121,11 +116,7 @@ async def test_dsee_switch_restores_on_added_to_hass(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "off"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "off")])
 
     await entity.async_added_to_hass()
 
@@ -147,11 +138,7 @@ async def test_ssm_height_restores_on_added_to_hass(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "high"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "high")])
 
     await entity.async_added_to_hass()
 
@@ -174,11 +161,7 @@ async def test_dimmer_restores_on_added_to_hass(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "dark"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "dark")])
 
     await entity.async_added_to_hass()
 
@@ -199,11 +182,7 @@ async def test_hdmi_signal_format_restores_on_added_to_hass(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "enhanced_4k120_8k"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "enhanced_4k120_8k")])
 
     await entity.async_added_to_hass()
 
@@ -224,11 +203,7 @@ async def test_restore_notify_only_select_seeds_cache(
     entity.hass = hass
     grpc_client.merge_notify_cache = MagicMock()
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "low"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "low")])
 
     restored = await restore_notify_only_select(
         entity, grpc_client, GRPC_PATH_SSM360_HEIGHT, entity._attr_options
@@ -242,26 +217,109 @@ async def test_restore_notify_only_select_seeds_cache(
 
 
 @pytest.mark.asyncio
-async def test_persist_notify_only_restore_state_overwrites_unavailable(
+async def test_last_good_value_wins_over_unavailable_state(
     hass: HomeAssistant, grpc_client: MagicMock, grpc_entry: MagicMock
 ) -> None:
+    """HA saves ``unavailable`` when the bar is offline at shutdown or unload."""
     spec = entity_spec_for_path(GRPC_PATH_SSM360_HEIGHT)
     assert spec is not None
     entity = BraviaGrpcMappedSelect(grpc_client, grpc_entry, spec)
     entity.entity_id = f"select.{DOMAIN}_serial123_ssm_360_height"
     entity.hass = hass
     entity._attr_current_option = "mid"
+    saved = entity.extra_restore_state_data
+    assert saved is not None
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "unavailable"),
-        None,
-        datetime.now(tz=UTC),
+    mock_restore_cache_with_extra_data(
+        hass, [(State(entity.entity_id, "unavailable"), saved.as_dict())]
     )
+    restarted = BraviaGrpcMappedSelect(grpc_client, grpc_entry, spec)
+    restarted.entity_id = entity.entity_id
+    restarted.hass = hass
 
-    persist_notify_only_restore_state(entity, "mid")
+    assert await restore_notify_only_select(
+        restarted, grpc_client, GRPC_PATH_SSM360_HEIGHT, restarted._attr_options
+    )
+    assert restarted._attr_current_option == "mid"
 
-    restored = async_get(hass).last_states[entity.entity_id].state.state
-    assert restored == "mid"
+
+async def test_last_value_survives_reload_while_offline(
+    hass: HomeAssistant, grpc_client: MagicMock, grpc_entry: MagicMock
+) -> None:
+    """Reload with the bar offline: the entity comes back with its last value."""
+    spec = entity_spec_for_path(GRPC_PATH_DSEE)
+    assert spec is not None
+    grpc_client.notify_state = {GRPC_PATH_DSEE: True}
+    platform = MockEntityPlatform(hass, domain="switch", platform_name=DOMAIN)
+    entity = BraviaGrpcMappedSwitch(grpc_client, grpc_entry, spec)
+    await platform.async_add_entities([entity])
+    entity_id = entity.entity_id
+    assert hass.states.get(entity_id).state == "on"
+
+    grpc_client.is_connected = False
+    entity.async_write_ha_state()
+    assert hass.states.get(entity_id).state == "unavailable"
+    await platform.async_reset()
+
+    grpc_client.is_connected = True
+    grpc_client.notify_state = {}
+    reloaded = BraviaGrpcMappedSwitch(grpc_client, grpc_entry, spec)
+    await platform.async_add_entities([reloaded])
+
+    assert reloaded.entity_id == entity_id
+    assert hass.states.get(entity_id).state == "on"
+
+
+@pytest.mark.parametrize("state", ["unknown", "unavailable"])
+async def test_restore_ignores_state_without_a_value(
+    hass: HomeAssistant, grpc_client: MagicMock, grpc_entry: MagicMock, state: str
+) -> None:
+    """Without a last good value there is nothing to restore."""
+    spec = entity_spec_for_path(GRPC_PATH_SSM360_HEIGHT)
+    assert spec is not None
+    entity = BraviaGrpcMappedSelect(grpc_client, grpc_entry, spec)
+    entity.entity_id = f"select.{DOMAIN}_serial123_ssm_360_height"
+    entity.hass = hass
+    mock_restore_cache(hass, [State(entity.entity_id, state)])
+
+    assert not await restore_notify_only_select(
+        entity, grpc_client, GRPC_PATH_SSM360_HEIGHT, entity._attr_options
+    )
+    assert entity._attr_current_option is None
+
+
+@pytest.mark.parametrize(
+    ("path", "is_on", "expected"),
+    [
+        (GRPC_PATH_DSEE, True, {"last_value": "on"}),
+        (GRPC_PATH_DSEE, False, {"last_value": "off"}),
+        (GRPC_PATH_DSEE, None, None),
+        # Readable path: the device reports the state itself after a restart.
+        ("sound_setting.night_mode", True, None),
+    ],
+)
+def test_switch_extra_restore_data(
+    grpc_client: MagicMock,
+    grpc_entry: MagicMock,
+    path: str,
+    is_on: bool | None,
+    expected: dict[str, str] | None,
+) -> None:
+    """Only switches the device does not report back save their last value."""
+    spec = entity_spec_for_path(path)
+    assert spec is not None
+    entity = BraviaGrpcMappedSwitch(grpc_client, grpc_entry, spec)
+    entity._attr_is_on = is_on
+
+    data = entity.extra_restore_state_data
+
+    assert (data.as_dict() if data else None) == expected
+
+
+def test_last_value_restore_data_skips_empty_values() -> None:
+    """No extra data without a value, so HA falls back to the saved state."""
+    assert last_value_restore_data(None) is None
+    assert last_value_restore_data("") is None
 
 
 @pytest.mark.asyncio
@@ -299,11 +357,7 @@ async def test_restore_notify_only_select_prefers_notify_cache_over_ha(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {GRPC_PATH_DRC: "on"}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "auto"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "auto")])
 
     restored = await restore_notify_only_select(
         entity, grpc_client, GRPC_PATH_DRC, entity._attr_options
@@ -326,11 +380,7 @@ async def test_restore_notify_only_dimmer_prefers_notify_cache_over_ha(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {GRPC_PATH_DIMMER: "dark"}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "bright"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "bright")])
 
     restored = await restore_notify_only_select(
         entity, grpc_client, GRPC_PATH_DIMMER, entity._attr_options
@@ -354,11 +404,7 @@ async def test_restore_notify_only_switch_prefers_notify_cache_over_ha(
     grpc_client.merge_notify_cache = MagicMock()
     grpc_client.notify_state = {GRPC_PATH_AUTO_VOLUME: False}
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "on"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "on")])
 
     restored = await restore_notify_only_switch(
         entity, grpc_client, GRPC_PATH_AUTO_VOLUME

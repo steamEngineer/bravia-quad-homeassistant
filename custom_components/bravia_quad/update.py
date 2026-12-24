@@ -24,6 +24,7 @@ from .const import DOMAIN
 from .entity import entity_unique_id, get_device_info
 from .helpers import (
     GATED_HTTP_UPDATE_SUFFIXES,
+    async_get_entry_device,
     prune_gated_unique_id_suffixes,
     require_unique_id,
     unique_id_suffixes_for_entities,
@@ -238,8 +239,10 @@ class BraviaQuadFirmwareUpdate(UpdateEntity):
     def _update_device_sw_version(self, version: str) -> None:
         """Update the device registry with the current firmware version."""
         device_registry = dr.async_get(self.hass)
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, require_unique_id(self._entry))}
+        device = async_get_entry_device(
+            device_registry,
+            self._entry.entry_id,
+            (DOMAIN, require_unique_id(self._entry)),
         )
         if device and device.sw_version != version:
             device_registry.async_update_device(device.id, sw_version=version)

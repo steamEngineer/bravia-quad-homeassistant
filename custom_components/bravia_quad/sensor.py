@@ -40,7 +40,6 @@ from .helpers import (
     prune_gated_unique_id_suffixes,
     unique_id_suffixes_for_entities,
 )
-from .transport import GRPC_PATH_MAC_WIRED
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -115,15 +114,12 @@ def http_sensor_descriptions(
     """
     HTTP diagnostic sensors for this device.
 
-    When GetCapabilities is known and omits the wired-MAC gRPC path, skip the
-    HTTP mac_wired sensor so models without a wired interface do not expose it.
+    When GetCapabilities is known, skip the HTTP mac_wired sensor: either the
+    device advertises the wired-MAC gRPC path and the mapped gRPC sensor already
+    uses the same unique ID, or the model has no wired interface at all.
     Soft-fallback (capability_paths is None) keeps HTTP wired MAC.
     """
-    if (
-        transport == TRANSPORT_GRPC
-        and capability_paths is not None
-        and GRPC_PATH_MAC_WIRED not in capability_paths
-    ):
+    if transport == TRANSPORT_GRPC and capability_paths is not None:
         return tuple(d for d in HTTP_SENSOR_DESCRIPTIONS if d.key != "mac_wired")
     return HTTP_SENSOR_DESCRIPTIONS
 
