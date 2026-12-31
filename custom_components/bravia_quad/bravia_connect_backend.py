@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import grpc
 from pybravia_connect import (
     AuthError,
     BraviaConnectClient,
@@ -15,6 +16,10 @@ from pybravia_connect import (
 from pybravia_connect import ConnectionError as BraviaConnectionError
 
 DeltaCallback = Callable[[str, Any], None]
+
+# The library wraps most RPC failures, but GetCapabilities and GetSessionRandom
+# still raise the raw gRPC error (device off, session taken over, timeout).
+_RPC_ERRORS = (BraviaConnectionError, AuthError, OSError, grpc.RpcError)
 
 
 class BraviaConnectBackend:
@@ -80,12 +85,12 @@ class BraviaConnectBackend:
         except BraviaConnectionError as err:
             self.last_rpc_error = str(err)
             self.last_error_is_transport = True
-            self._lib = None
+            self.close()
             raise
         except AuthError as err:
             self.last_rpc_error = str(err)
             self.last_error_is_transport = False
-            self._lib = None
+            self.close()
             raise
 
     def close(self) -> None:
@@ -103,7 +108,7 @@ class BraviaConnectBackend:
             return None
         try:
             index = self._lib.get_capabilities()
-        except (BraviaConnectionError, AuthError, OSError) as err:
+        except _RPC_ERRORS as err:
             self.last_rpc_error = str(err)
             return None
         self._capability_index = index
@@ -116,7 +121,7 @@ class BraviaConnectBackend:
             return None
         try:
             return self._lib.get_states(paths)
-        except (BraviaConnectionError, AuthError, OSError, ValueError) as err:
+        except (*_RPC_ERRORS, ValueError) as err:
             self.last_rpc_error = str(err)
             return None
 
@@ -174,7 +179,7 @@ class BraviaConnectBackend:
             return False
         try:
             return self._lib.exec_command(command_path, payload)
-        except (BraviaConnectionError, AuthError, OSError) as err:
+        except _RPC_ERRORS as err:
             self.last_rpc_error = str(err)
             return False
 
@@ -228,7 +233,8 @@ class BraviaConnectBackend:
     def export_feature_unavailable_reasons(self) -> dict[str, str]:
         """Return ``*.unavailable_reason`` paths that currently block a feature."""
         out: dict[str, str] = {}
-        for path, value in self._notify_state.items():
+        # Iterate over a copy: the notify thread adds paths while this runs.
+        for path, value in self.notify_state.items():
             if not path.endswith(".unavailable_reason"):
                 continue
             if value is None or self._is_clearing_unavailable_reason(value):

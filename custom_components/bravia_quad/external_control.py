@@ -122,6 +122,9 @@ async def _grpc_fallback_enable(
     ok = await grpc_client.async_exec_command(
         GRPC_EXTERNAL_CONTROL_PATH,
         bool_value=True,
+        # Runs as part of a session restore: a rejected write must not start
+        # another one.
+        restore_on_failure=False,
     )
     if not ok:
         msg = "gRPC ExecCommand for external control returned failure"

@@ -89,6 +89,7 @@ async def test_tcp_set_failure_falls_back_to_grpc() -> None:
     grpc.async_exec_command.assert_awaited_once_with(
         "system_setting.external_control",
         bool_value=True,
+        restore_on_failure=False,
     )
 
 

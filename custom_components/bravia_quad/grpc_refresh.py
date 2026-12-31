@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
+from aiohttp import ClientError
 from homeassistant.const import CONF_NAME
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pybravia_connect import (
     CredentialsError,
     CredentialsRefreshError,
+    OAuthError,
     async_refresh_credentials,
     credentials_to_json,
     keys_need_refresh,
@@ -42,6 +45,19 @@ _INVALID_GRPC_KEYS_MSG = (
 _REFRESH_FAILED_MSG = (
     "Sony Seeds gRPC key refresh failed. Re-authenticate the integration."
 )
+_CLOUD_UNAVAILABLE_MSG = "Sony Seeds cloud is not reachable; gRPC keys not refreshed"
+
+# Client errors that say nothing about the credentials: timeout, rate limit.
+_RETRYABLE_CLIENT_ERRORS = frozenset({408, 429})
+
+
+def _is_rejected_by_sony(err: CredentialsRefreshError) -> bool:
+    """Return True when Sony refused the credentials, not a transient failure."""
+    return (
+        err.status is not None
+        and HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
+        and err.status not in _RETRYABLE_CLIENT_ERRORS
+    )
 
 
 async def async_refresh_grpc_keys(
@@ -109,8 +125,16 @@ async def _maybe_refresh_credentials(
     *,
     proactive: bool,
 ) -> tuple[dict[str, Any], bool]:
-    """Refresh credentials when proactive or when caller retries after auth failure."""
-    if proactive and not should_refresh_grpc_keys(credentials):
+    """
+    Refresh credentials when proactive or when caller retries after auth failure.
+
+    Raises ConfigEntryAuthFailed when the user has to sign in again, and
+    ConfigEntryNotReady when the Sony cloud could not be asked.
+    """
+    if proactive and (
+        not should_refresh_grpc_keys(credentials)
+        or not credentials.get("refresh_token")
+    ):
         return credentials, False
     if not proactive and not credentials.get("refresh_token"):
         msg = (
@@ -118,13 +142,17 @@ async def _maybe_refresh_credentials(
             "(pybravia-connect tools/get_session_keys.py --login, or the HA "
             "scripts/grpc/get_session_keys.py wrapper)"
         )
-        raise CredentialsError(msg)
+        raise ConfigEntryAuthFailed(msg)
     try:
         refreshed = await async_refresh_grpc_keys(hass, entry, credentials)
-    except CredentialsError:
-        raise
+    except (CredentialsError, OAuthError) as err:
+        raise ConfigEntryAuthFailed(str(err)) from err
     except CredentialsRefreshError as err:
-        raise ConfigEntryAuthFailed(_REFRESH_FAILED_MSG) from err
+        if _is_rejected_by_sony(err):
+            raise ConfigEntryAuthFailed(_REFRESH_FAILED_MSG) from err
+        raise ConfigEntryNotReady(_CLOUD_UNAVAILABLE_MSG) from err
+    except (ClientError, TimeoutError) as err:
+        raise ConfigEntryNotReady(_CLOUD_UNAVAILABLE_MSG) from err
     else:
         return refreshed, True
 
@@ -145,9 +173,14 @@ async def async_setup_grpc_client(
         _LOGGER.exception("Invalid gRPC keys JSON in config entry")
         raise ConfigEntryAuthFailed(_INVALID_GRPC_KEYS_MSG) from None
 
-    credentials, refreshed_proactively = await _maybe_refresh_credentials(
-        hass, entry, credentials, proactive=True
-    )
+    refreshed_proactively = False
+    try:
+        credentials, refreshed_proactively = await _maybe_refresh_credentials(
+            hass, entry, credentials, proactive=True
+        )
+    except ConfigEntryNotReady as err:
+        # The device is local: stored keys may well still work without the cloud.
+        _LOGGER.info("Trying the stored gRPC keys for %s: %s", entry.data["host"], err)
     keys_json = credentials_to_json(credentials)
 
     try:
@@ -167,22 +200,29 @@ async def async_setup_grpc_client(
         _LOGGER.exception("Invalid gRPC keys JSON in config entry")
         raise ConfigEntryAuthFailed(_INVALID_GRPC_KEYS_MSG) from None
 
+    credentials_rejected = False
+
     async def _refresh_keys_callback() -> bool:
-        nonlocal credentials, keys_json
+        nonlocal credentials, credentials_rejected
+        if credentials_rejected:
+            # Waiting for the user; a successful sign-in reloads the entry.
+            return False
         try:
             credentials, _ = await _maybe_refresh_credentials(
                 hass, entry, credentials, proactive=False
             )
-            keys_json = credentials_to_json(credentials)
-            grpc_client.update_keys(credentials)
-        except (CredentialsError, CredentialsRefreshError):
-            _LOGGER.exception(
-                "Sony Seeds gRPC key refresh failed during reconnect for %s",
-                entry.data["host"],
+        except ConfigEntryAuthFailed as err:
+            credentials_rejected = True
+            _LOGGER.warning(
+                "gRPC keys for %s need a new Sony sign-in: %s", entry.data["host"], err
             )
+            entry.async_start_reauth(hass)
             return False
-        else:
-            return True
+        except ConfigEntryNotReady as err:
+            _LOGGER.debug("gRPC keys for %s: %s", entry.data["host"], err)
+            return False
+        grpc_client.update_keys(credentials)
+        return True
 
     grpc_client.set_refresh_keys_callback(_refresh_keys_callback)
 
@@ -203,7 +243,9 @@ async def async_setup_grpc_client(
         _persist_feature_reasons,
     )
 
-    try:
+    async def _async_open_session() -> None:
+        """Connect, refreshing the keys once when the device does not accept them."""
+        nonlocal credentials
         connected = await grpc_client.async_connect()
         if (
             not connected
@@ -217,8 +259,11 @@ async def async_setup_grpc_client(
             connected = await grpc_client.async_connect()
 
         if not connected:
-            raise ConfigEntryNotReady
+            msg = f"Could not open a gRPC session to {entry.data['host']}"
+            raise ConfigEntryNotReady(msg)
 
+    try:
+        await _async_open_session()
         await grpc_client.async_fetch_capabilities()
 
         ensure_result = await async_ensure_external_control_enabled(
@@ -239,15 +284,12 @@ async def async_setup_grpc_client(
         await grpc_client.async_start_notify()
         await grpc_client.async_warmup_notify()
         _LOGGER.info("gRPC notify stream started for %s", entry.data["host"])
-    except ConfigEntryAuthFailed:
+    except OSError as err:
+        await grpc_client.async_disconnect()
+        msg = f"gRPC connection to {entry.data['host']} failed: {err}"
+        raise ConfigEntryNotReady(msg) from err
+    except BaseException:
         await grpc_client.async_disconnect()
         raise
-    except CredentialsError as err:
-        await grpc_client.async_disconnect()
-        raise ConfigEntryAuthFailed(str(err)) from err
-    except OSError as err:
-        _LOGGER.exception("gRPC connection failed for %s", entry.data["host"])
-        await grpc_client.async_disconnect()
-        raise ConfigEntryNotReady from err
     else:
         return grpc_client
