@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_MAC, CONF_NAME, EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -91,33 +91,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: BraviaQuadConfigEntry) -
     else:
         grpc_client = await async_setup_grpc_client(hass, entry)
         if grpc_client is None:
-            raise ConfigEntryNotReady
-        await _async_recompute_grpc_subwoofer(hass, entry, grpc_client)
+            msg = "No Sony Seeds keys configured"
+            raise ConfigEntryAuthFailed(msg)
 
-    migrate_legacy_identifiers(hass, entry)
-
-    if transport == TRANSPORT_TCP:
-        if tcp_client is None:
-            msg = "TCP transport requires tcp_client"
-            raise ConfigEntryNotReady(msg)
-        await _register_device(hass, entry, http_client, tcp_client=tcp_client)
-    else:
-        await _register_device(hass, entry, http_client, _grpc_client=grpc_client)
-
-    entry.runtime_data = BraviaQuadData(
+    data = BraviaQuadData(
         transport=transport,
         http_client=http_client,
         tcp_client=tcp_client,
         grpc_client=grpc_client,
     )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        if grpc_client is not None:
+            await _async_recompute_grpc_subwoofer(hass, entry, grpc_client)
+        migrate_legacy_identifiers(hass, entry)
+        await _register_device(hass, entry, http_client, tcp_client=tcp_client)
+        entry.runtime_data = data
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        # Home Assistant retries with new clients; these would stay connected.
+        await _async_disconnect_clients(data)
+        raise
 
     if grpc_client is not None:
         grpc_client.dispatch_snapshot_callbacks()
-
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-
-    if grpc_client is not None:
 
         async def _async_stop_grpc(_event: Event) -> None:
             await grpc_client.async_disconnect()
@@ -140,15 +136,12 @@ async def _async_recompute_grpc_subwoofer(
         _LOGGER.info("gRPC subwoofer detection at setup: %s", detected)
 
 
-async def _async_options_updated(
-    hass: HomeAssistant, entry: BraviaQuadConfigEntry
-) -> None:
-    """Reload when integration options change."""
-    # Feature-reason persistence writes entry.data and must not reload.
-    meta = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if isinstance(meta, dict) and meta.pop("_suppress_entry_reload", False):
-        return
-    await hass.config_entries.async_reload(entry.entry_id)
+async def _async_disconnect_clients(data: BraviaQuadData) -> None:
+    """Close the control plane connections of a config entry."""
+    if data.tcp_client is not None:
+        await data.tcp_client.async_disconnect()
+    if data.grpc_client is not None:
+        await data.grpc_client.async_disconnect()
 
 
 async def _setup_tcp_client(
@@ -160,11 +153,25 @@ async def _setup_tcp_client(
     )
 
     try:
-        await client.async_connect()
-        await client.async_test_connection()
+        await _async_start_tcp_client(hass, entry, client)
     except (OSError, TimeoutError) as err:
         await client.async_disconnect()
-        raise ConfigEntryNotReady from err
+        msg = f"Could not connect to {entry.data['host']}: {err}"
+        raise ConfigEntryNotReady(msg) from err
+    except BaseException:
+        await client.async_disconnect()
+        raise
+    return client
+
+
+async def _async_start_tcp_client(
+    hass: HomeAssistant, entry: BraviaQuadConfigEntry, client: BraviaQuadClient
+) -> None:
+    """Open the connection, listen for notifications, and read the states."""
+    await client.async_connect()
+    if not await client.async_test_connection():
+        msg = f"{entry.data['host']} is connected but does not answer"
+        raise ConfigEntryNotReady(msg)
 
     await asyncio.sleep(0.2)
     await client.async_listen_for_notifications()
@@ -185,8 +192,6 @@ async def _setup_tcp_client(
         new_data = {**entry.data, CONF_HAS_SUBWOOFER: has_subwoofer}
         hass.config_entries.async_update_entry(entry, data=new_data)
         _LOGGER.info("Subwoofer detection complete: %s", has_subwoofer)
-
-    return client
 
 
 async def _backfill_identity(
@@ -245,7 +250,6 @@ async def _register_device(
     http_client: BraviaHttpClient,
     *,
     tcp_client: BraviaQuadClient | None = None,
-    _grpc_client: BraviaGrpcClientAsync | None = None,
 ) -> None:
     """Create or update the device registry entry."""
     manufacturer = entry.data.get(CONF_MANUFACTURER, "Sony")
@@ -303,12 +307,12 @@ async def _register_device(
 
 async def async_unload_entry(hass: HomeAssistant, entry: BraviaQuadConfigEntry) -> bool:
     """Unload a config entry."""
+    # Entities go first: they save their state while it is still available, and
+    # they keep a working connection when Home Assistant cannot unload them.
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+
     # Setup may fail before runtime_data is assigned (ConfigEntryNotReady).
     if hasattr(entry, "runtime_data"):
-        data = entry.runtime_data
-        if data.tcp_client:
-            await data.tcp_client.async_disconnect()
-        if data.grpc_client:
-            await data.grpc_client.async_disconnect()
-
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        await _async_disconnect_clients(entry.runtime_data)
+    return True

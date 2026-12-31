@@ -12,7 +12,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_HOST, CONF_MAC, CONF_NAME
 from homeassistant.core import callback
@@ -606,7 +606,7 @@ class BraviaQuadConfigFlow(ConfigFlow, domain=DOMAIN):
         return BraviaQuadOptionsFlowHandler(config_entry)
 
 
-class BraviaQuadOptionsFlowHandler(OptionsFlow):
+class BraviaQuadOptionsFlowHandler(OptionsFlowWithReload):
     """Handle gRPC debug option for gRPC transport entries."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:

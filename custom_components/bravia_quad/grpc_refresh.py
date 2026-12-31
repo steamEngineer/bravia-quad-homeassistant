@@ -25,7 +25,6 @@ from .const import (
     CONF_GRPC_KEYS,
     CONF_GRPC_SEEDS_POLL,
     DEFAULT_NAME,
-    DOMAIN,
 )
 from .external_control import async_ensure_external_control_enabled
 from .transport import grpc_keys_json
@@ -189,10 +188,6 @@ async def async_setup_grpc_client(
     async def _persist_feature_reasons(reasons: dict[str, str]) -> None:
         if entry.data.get(CONF_FEATURE_UNAVAILABLE_REASONS) == reasons:
             return
-        # Data-only write must not trip options update_listener → reload.
-        hass.data.setdefault(DOMAIN, {}).setdefault(entry.entry_id, {})[
-            "_suppress_entry_reload"
-        ] = True
         hass.config_entries.async_update_entry(
             entry,
             data={**entry.data, CONF_FEATURE_UNAVAILABLE_REASONS: reasons},
