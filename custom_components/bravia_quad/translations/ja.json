@@ -422,6 +422,9 @@
       },
       "unavailable_entities": {
         "name": "利用できないエンティティ"
+      },
+      "serial_number": {
+        "name": "シリアル番号"
       }
     }
   },

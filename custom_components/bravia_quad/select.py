@@ -211,8 +211,8 @@ class BraviaQuadBassLevelSelect(BraviaQuadNotificationMixin, SelectEntity):
                 self._attr_current_option = option
             else:
                 _LOGGER.warning("Unknown bass level value: %s", bass_level_value)
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update bass level")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update bass level: %s", err)
 
 
 class BraviaQuadDynamicRangeCompressorSelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -265,8 +265,8 @@ class BraviaQuadDynamicRangeCompressorSelect(BraviaQuadNotificationMixin, Select
                 self._attr_current_option = drc_value
             else:
                 _LOGGER.warning("Unknown DRC value: %s", drc_value)
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update DRC state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update DRC state: %s", err)
 
 
 class BraviaQuadHdmiPassthroughSelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -321,8 +321,8 @@ class BraviaQuadHdmiPassthroughSelect(BraviaQuadNotificationMixin, SelectEntity)
             value = await self._client.async_get_hdmi_passthrough()
             if value in HDMI_PASSTHROUGH_OPTIONS:
                 self._attr_current_option = value
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update HDMI passthrough state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update HDMI passthrough state: %s", err)
 
 
 class BraviaQuadImaxModeSelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -392,8 +392,8 @@ class BraviaQuadImaxModeSelect(BraviaQuadNotificationMixin, SelectEntity):
                 self._attr_current_option = value
             else:
                 _LOGGER.warning("Unknown IMAX mode value: %s", value)
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update IMAX mode state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update IMAX mode state: %s", err)
 
 
 class BraviaQuadDualMonoSelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -452,8 +452,8 @@ class BraviaQuadDualMonoSelect(BraviaQuadNotificationMixin, SelectEntity):
             value = await self._client.async_get_dual_mono()
             if value in DUAL_MONO_OPTIONS:
                 self._attr_current_option = value
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update dual mono state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update dual mono state: %s", err)
 
 
 class BraviaQuadBtConnectionQualitySelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -508,8 +508,10 @@ class BraviaQuadBtConnectionQualitySelect(BraviaQuadNotificationMixin, SelectEnt
             value = await self._client.async_get_bt_connection_quality()
             if value in BT_CONNECTION_QUALITY_OPTIONS:
                 self._attr_current_option = value
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update Bluetooth connection quality state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug(
+                "Failed to update Bluetooth connection quality state: %s", err
+            )
 
 
 class BraviaQuadHdmiStandbyLinkSelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -564,8 +566,8 @@ class BraviaQuadHdmiStandbyLinkSelect(BraviaQuadNotificationMixin, SelectEntity)
             value = await self._client.async_get_hdmi_standby_link()
             if value in HDMI_STANDBY_LINK_OPTIONS:
                 self._attr_current_option = value
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update HDMI standby link state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update HDMI standby link state: %s", err)
 
 
 class BraviaQuadAudioReturnChannelSelect(BraviaQuadNotificationMixin, SelectEntity):
@@ -627,5 +629,5 @@ class BraviaQuadAudioReturnChannelSelect(BraviaQuadNotificationMixin, SelectEnti
             value = await self._client.async_get_audio_return_channel()
             if value in AUDIO_RETURN_CHANNEL_OPTIONS:
                 self._attr_current_option = value
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update audio return channel state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update audio return channel state: %s", err)

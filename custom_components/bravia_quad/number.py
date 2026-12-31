@@ -172,8 +172,8 @@ class BraviaQuadVolumeNumber(
         try:
             volume = await self._client.async_get_volume()
             self._attr_native_value = volume
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update volume")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update volume: %s", err)
 
 
 class BraviaQuadRearLevelNumber(BraviaQuadNotificationMixin, NumberEntity):
@@ -221,8 +221,8 @@ class BraviaQuadRearLevelNumber(BraviaQuadNotificationMixin, NumberEntity):
         try:
             rear_level = await self._client.async_get_rear_level()
             self._attr_native_value = rear_level
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update rear level")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update rear level: %s", err)
 
 
 class BraviaQuadBassLevelNumber(BraviaQuadNotificationMixin, NumberEntity):
@@ -270,8 +270,8 @@ class BraviaQuadBassLevelNumber(BraviaQuadNotificationMixin, NumberEntity):
         try:
             bass_level = await self._client.async_get_bass_level()
             self._attr_native_value = bass_level
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update bass level")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update bass level: %s", err)
 
 
 class BraviaQuadAvSyncNumber(BraviaQuadNotificationMixin, NumberEntity):
@@ -334,8 +334,8 @@ class BraviaQuadAvSyncNumber(BraviaQuadNotificationMixin, NumberEntity):
         """Update AV sync state."""
         try:
             self._attr_native_value = await self._client.async_get_av_sync()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update AV sync state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update AV sync state: %s", err)
 
 
 class BraviaQuadTvAvSyncNumber(BraviaQuadNotificationMixin, NumberEntity):
@@ -398,5 +398,5 @@ class BraviaQuadTvAvSyncNumber(BraviaQuadNotificationMixin, NumberEntity):
         """Update TV AV sync state."""
         try:
             self._attr_native_value = await self._client.async_get_tv_av_sync()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update TV AV sync state")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update TV AV sync state: %s", err)

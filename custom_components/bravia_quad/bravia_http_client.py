@@ -90,6 +90,10 @@ class LatestFirmwareInfo:
     release_url: str | None = None
 
 
+# ValueError: the response is not valid JSON.
+_REQUEST_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError)
+
+
 class BraviaHttpClient:
     """Client for the Bravia Theatre HTTP management API."""
 
@@ -129,7 +133,7 @@ class BraviaHttpClient:
         probe_timeout = aiohttp.ClientTimeout(total=HTTP_PROBE_TIMEOUT)
         try:
             response = await self._async_post(payload, client_timeout=probe_timeout)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        except _REQUEST_ERRORS as err:
             _LOGGER.debug(
                 "HTTP management API unreachable on %s:%s: %s",
                 self._host,
@@ -165,7 +169,7 @@ class BraviaHttpClient:
             async with self._session.get(url, timeout=self._timeout) as resp:
                 resp.raise_for_status()
                 text = await resp.text()
-        except (aiohttp.ClientError, TimeoutError):
+        except _REQUEST_ERRORS:
             _LOGGER.debug("Failed to fetch update info from Sony")
             return LatestFirmwareInfo()
 
@@ -211,7 +215,7 @@ class BraviaHttpClient:
 
         try:
             response = await self._async_post(payload)
-        except (aiohttp.ClientError, TimeoutError):
+        except _REQUEST_ERRORS:
             _LOGGER.debug("Failed to fetch system info from %s", self._host)
             return SystemInfo()
 
@@ -255,9 +259,10 @@ class BraviaHttpClient:
 
         try:
             response = await self._async_post(payload)
-        except (aiohttp.ClientError, TimeoutError):
+        except _REQUEST_ERRORS:
             _LOGGER.debug("Failed to fetch device details from %s", self._host)
-            return DeviceDetails()
+            # Cached too, or every sensor would wait for its own timeout.
+            return self._cache_device_details(DeviceDetails())
 
         values = self._extract_get_values(response)
         info = DeviceDetails(
@@ -275,9 +280,13 @@ class BraviaHttpClient:
             ),
         )
         _LOGGER.debug("Device details from %s: %s", self._host, info)
-        self._device_details_cache = info
+        return self._cache_device_details(info)
+
+    def _cache_device_details(self, details: DeviceDetails) -> DeviceDetails:
+        """Remember *details* for the other sensors of this poll cycle."""
+        self._device_details_cache = details
         self._device_details_cache_time = time.monotonic()
-        return info
+        return details
 
     async def async_check_firmware_update(self) -> FirmwareUpdateStatus:
         """Check if a firmware update is available."""
@@ -288,7 +297,7 @@ class BraviaHttpClient:
 
         try:
             response = await self._async_post(payload)
-        except (aiohttp.ClientError, TimeoutError):
+        except _REQUEST_ERRORS:
             _LOGGER.debug("Failed to check firmware update on %s", self._host)
             return FirmwareUpdateStatus.ERROR
 
@@ -322,7 +331,7 @@ class BraviaHttpClient:
 
         try:
             response = await self._async_post(payload)
-        except (aiohttp.ClientError, TimeoutError):
+        except _REQUEST_ERRORS:
             _LOGGER.warning("Failed to request firmware update on %s", self._host)
             return False
 
@@ -353,7 +362,11 @@ class BraviaHttpClient:
             self._url, json=payload, timeout=client_timeout or self._timeout
         ) as resp:
             resp.raise_for_status()
-            return await resp.json(content_type=None)
+            response = await resp.json(content_type=None)
+        if not isinstance(response, dict):
+            msg = f"Unexpected response from {self._url}"
+            raise aiohttp.ClientPayloadError(msg)
+        return response
 
     @staticmethod
     def _extract_get_values(response: dict[str, Any]) -> dict[str, str]:

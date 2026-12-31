@@ -238,8 +238,8 @@ class BraviaQuadTemperatureSensor(BraviaQuadNotificationMixin, SensorEntity):
         try:
             value = await self._client.async_get_temperature()
             self._attr_native_value = _parse_temperature(value)
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update temperature")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update temperature: %s", err)
 
 
 def _parse_temperature(value: str | None) -> float | None:
@@ -282,8 +282,8 @@ class BraviaQuadTimezoneSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update timezone state."""
         try:
             self._attr_native_value = await self._client.async_get_timezone()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update timezone")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update timezone: %s", err)
 
 
 class BraviaQuad360SsmSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -312,8 +312,8 @@ class BraviaQuad360SsmSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update 360SSM state."""
         try:
             self._attr_native_value = await self._client.async_get_360ssm()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update 360SSM")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update 360SSM: %s", err)
 
 
 class BraviaQuadVoiceZoomLevelSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -345,8 +345,8 @@ class BraviaQuadVoiceZoomLevelSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update voice zoom level."""
         try:
             self._attr_native_value = await self._client.async_get_voice_zoom_level()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update voice zoom level")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update voice zoom level: %s", err)
 
 
 class BraviaQuadNetworkModeSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -374,8 +374,8 @@ class BraviaQuadNetworkModeSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update network mode state."""
         try:
             self._attr_native_value = await self._client.async_get_network_mode()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update network mode")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update network mode: %s", err)
 
 
 class BraviaQuadIpAddressSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -403,8 +403,8 @@ class BraviaQuadIpAddressSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update IP address state."""
         try:
             self._attr_native_value = await self._client.async_get_ip_address()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update IP address")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update IP address: %s", err)
 
 
 class BraviaQuadDeviceNameSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -432,8 +432,8 @@ class BraviaQuadDeviceNameSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update device name state."""
         try:
             self._attr_native_value = await self._client.async_get_device_name()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update device name")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update device name: %s", err)
 
 
 class BraviaQuadDestinationSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -462,8 +462,8 @@ class BraviaQuadDestinationSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update destination state."""
         try:
             self._attr_native_value = await self._client.async_get_destination()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update destination")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update destination: %s", err)
 
 
 class BraviaQuadLanguageSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -492,8 +492,8 @@ class BraviaQuadLanguageSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update language state."""
         try:
             self._attr_native_value = await self._client.async_get_language()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update language")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update language: %s", err)
 
 
 class BraviaQuadDhcpSensor(BraviaQuadNotificationMixin, SensorEntity):
@@ -522,5 +522,5 @@ class BraviaQuadDhcpSensor(BraviaQuadNotificationMixin, SensorEntity):
         """Update DHCP state."""
         try:
             self._attr_native_value = await self._client.async_get_dhcp()
-        except (OSError, TimeoutError):
-            _LOGGER.exception("Failed to update DHCP")
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("Failed to update DHCP: %s", err)
