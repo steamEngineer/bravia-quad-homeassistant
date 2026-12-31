@@ -3,33 +3,27 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import CONF_HOST, CONF_MAC
-from homeassistant.core import State, callback
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.restore_state import (
-    StoredState,
-)
-from homeassistant.helpers.restore_state import (
-    async_get as async_get_restore_state,
-)
-from homeassistant.util import dt as dt_util
+from homeassistant.helpers.restore_state import RestoredExtraData
 
 from .const import CONF_HAS_SUBWOOFER, DOMAIN
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from homeassistant.components.select import SelectEntity
-    from homeassistant.components.switch import SwitchEntity
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity import Entity
+    from homeassistant.helpers.restore_state import RestoreEntity
 
     from .bravia_grpc_client import BraviaGrpcClientAsync
+    from .grpc_mapped_entities import BraviaGrpcMappedSelect, BraviaGrpcMappedSwitch
     from .grpc_mapping import GrpcTcpMapping
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,6 +59,9 @@ GATED_CAPABILITY_SWITCH_SUFFIXES: frozenset[str] = frozenset(
         "mix_stage",
     }
 )
+
+# Extra restore data key holding the last good value of a notify-only entity.
+_RESTORE_LAST_VALUE_KEY = "last_value"
 
 
 async def async_apply_has_subwoofer(
@@ -200,12 +197,33 @@ def migrate_legacy_identifiers(hass: HomeAssistant, entry: ConfigEntry) -> None:
     legacy_keys = _legacy_keys(entry)
     target_key = entry.unique_id
     for legacy_key in legacy_keys:
-        _migrate_device(hass, legacy_key, target_key)
+        _migrate_device(hass, entry.entry_id, legacy_key, target_key)
         _migrate_entities(hass, entry.entry_id, legacy_key, target_key)
     _migrate_domain_prefixed_entities(hass, entry.entry_id, target_key)
 
 
-def _migrate_device(hass: HomeAssistant, legacy_key: str, target_key: str) -> None:
+@callback
+def async_get_entry_device(
+    device_registry: dr.DeviceRegistry,
+    config_entry_id: str,
+    identifier: tuple[str, ...],
+) -> dr.DeviceEntry | None:
+    """
+    Return the config entry's device that carries *identifier*, if any.
+
+    ``DeviceRegistry.async_get_device`` is deprecated and goes away in Home
+    Assistant 2027.8. Its replacement does not exist in every supported release,
+    so look through the devices of the entry instead.
+    """
+    for device in dr.async_entries_for_config_entry(device_registry, config_entry_id):
+        if identifier in device.identifiers:
+            return device
+    return None
+
+
+def _migrate_device(
+    hass: HomeAssistant, config_entry_id: str, legacy_key: str, target_key: str
+) -> None:
     """Migrate device identifier from legacy_key to target_key format."""
     device_registry = dr.async_get(hass)
 
@@ -213,12 +231,16 @@ def _migrate_device(hass: HomeAssistant, legacy_key: str, target_key: str) -> No
     new_identifier = (DOMAIN, target_key)
 
     # Find old device with legacy identifier
-    old_device = device_registry.async_get_device(identifiers={old_identifier})
+    old_device = async_get_entry_device(
+        device_registry, config_entry_id, old_identifier
+    )
     if old_device is None:
         return
 
     # Check if new device already exists
-    new_device = device_registry.async_get_device(identifiers={new_identifier})
+    new_device = async_get_entry_device(
+        device_registry, config_entry_id, new_identifier
+    )
 
     if new_device:
         # Both devices exist - remove the old one (entities already migrated)
@@ -351,8 +373,9 @@ def remove_legacy_group_subdevices(
     """Remove Bravia Connect-style sub-devices from a prior grouping experiment."""
     uid = require_unique_id(entry)
     for suffix in ("playback", "sound", "sync", "wireless", "hdmi", "system"):
-        legacy_ids = cast("set[tuple[str, str]]", {(DOMAIN, uid, suffix)})
-        device = device_registry.async_get_device(identifiers=legacy_ids)
+        device = async_get_entry_device(
+            device_registry, entry.entry_id, (DOMAIN, uid, suffix)
+        )
         if device is not None:
             device_registry.async_remove_device(device.id)
 
@@ -421,14 +444,30 @@ def unique_id_suffixes_for_entities(
     return suffixes
 
 
-async def _async_get_entity_last_state(entity: Entity) -> State | None:
-    """Return persisted HA state from the previous run, if any."""
-    if entity.hass is None or entity.entity_id is None:
+def last_value_restore_data(value: str | None) -> RestoredExtraData | None:
+    """
+    Return extra restore data that keeps *value*, the last good state.
+
+    Home Assistant saves the entity state on unload and shutdown, but that is
+    ``unavailable`` whenever the device is offline at that moment.
+    """
+    if not value:
         return None
-    stored = async_get_restore_state(entity.hass).last_states.get(entity.entity_id)
-    if stored is None:
+    return RestoredExtraData({_RESTORE_LAST_VALUE_KEY: value})
+
+
+async def _async_get_last_value(entity: RestoreEntity) -> str | None:
+    """Return the last good state from the previous run, if any."""
+    extra_data = await entity.async_get_last_extra_data()
+    if extra_data is not None:
+        value = extra_data.as_dict().get(_RESTORE_LAST_VALUE_KEY)
+        if isinstance(value, str) and value:
+            return value
+
+    last_state = await entity.async_get_last_state()
+    if last_state is None or last_state.state in ("unknown", "unavailable", ""):
         return None
-    return stored.state
+    return last_state.state
 
 
 def _coerce_select_option(value: Any, options: list[str]) -> str | None:
@@ -442,41 +481,27 @@ def _coerce_select_option(value: Any, options: list[str]) -> str | None:
     return lower_map.get(text.lower())
 
 
-def persist_notify_only_restore_state(entity: Entity, state: str | None) -> None:
-    """Keep last good HA state when unload saves unknown/unavailable."""
-    if (
-        not state
-        or state in ("unknown", "unavailable")
-        or entity.hass is None
-        or entity.entity_id is None
-    ):
-        return
-    async_get_restore_state(entity.hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, state),
-        None,
-        dt_util.utcnow(),
-    )
-
-
-async def restore_last_select_option(entity: SelectEntity, options: list[str]) -> bool:
+async def restore_last_select_option(
+    entity: BraviaGrpcMappedSelect, options: list[str]
+) -> bool:
     """Apply last HA state to a select when gRPC has no initial value."""
-    last = await _async_get_entity_last_state(entity)
-    if last is None or last.state in ("unknown", "unavailable", ""):
+    last = await _async_get_last_value(entity)
+    if last is None:
         return False
-    if last.state not in options:
-        options.append(last.state)
+    if last not in options:
+        options.append(last)
         entity._attr_options = options
-    entity._attr_current_option = last.state
+    entity._attr_current_option = last
     entity.async_write_ha_state()
     return True
 
 
-async def restore_last_switch_state(entity: SwitchEntity) -> bool:
+async def restore_last_switch_state(entity: BraviaGrpcMappedSwitch) -> bool:
     """Apply last HA on/off state when gRPC has no initial value."""
-    last = await _async_get_entity_last_state(entity)
-    if last is None or last.state not in ("on", "off"):
+    last = await _async_get_last_value(entity)
+    if last not in ("on", "off"):
         return False
-    entity._attr_is_on = last.state == "on"
+    entity._attr_is_on = last == "on"
     entity.async_write_ha_state()
     return True
 
@@ -491,7 +516,7 @@ def _coerce_notify_bool(value: Any) -> bool | None:
 
 
 async def restore_notify_only_switch(
-    entity: SwitchEntity,
+    entity: BraviaGrpcMappedSwitch,
     grpc_client: BraviaGrpcClientAsync,
     grpc_path: str,
 ) -> bool:
@@ -506,17 +531,17 @@ async def restore_notify_only_switch(
         entity._attr_is_on = cached
         return True
 
-    last = await _async_get_entity_last_state(entity)
-    if last is None or last.state not in ("on", "off"):
+    last = await _async_get_last_value(entity)
+    if last not in ("on", "off"):
         return False
-    is_on = last.state == "on"
+    is_on = last == "on"
     entity._attr_is_on = is_on
     grpc_client.merge_notify_cache({grpc_path: is_on})
     return True
 
 
 async def restore_notify_only_select(
-    entity: SelectEntity,
+    entity: BraviaGrpcMappedSelect,
     grpc_client: BraviaGrpcClientAsync,
     grpc_path: str,
     options: list[str],
@@ -532,9 +557,7 @@ async def restore_notify_only_select(
     option = _coerce_select_option(grpc_client.notify_state.get(grpc_path), options)
     from_cache = option is not None
     if option is None:
-        last = await _async_get_entity_last_state(entity)
-        if last is not None and last.state not in ("unknown", "unavailable", ""):
-            option = last.state
+        option = await _async_get_last_value(entity)
     if option is None:
         return False
     if option not in options:

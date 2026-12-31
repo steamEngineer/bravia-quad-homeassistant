@@ -33,6 +33,16 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
+def get_device(
+    hass: HomeAssistant, entry: MockConfigEntry, key: str | None
+) -> dr.DeviceEntry | None:
+    """Return the device of *entry* identified by *key*."""
+    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id):
+        if (DOMAIN, key) in device.identifiers:
+            return device
+    return None
+
+
 # =============================================================================
 # Device registry enrichment tests
 # =============================================================================
@@ -58,10 +68,7 @@ async def test_device_registry_model_from_tcp(
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
-    device_registry = dr.async_get(hass)
-    device = device_registry.async_get_device(
-        identifiers={(DOMAIN, mock_config_entry.unique_id)}
-    )
+    device = get_device(hass, mock_config_entry, mock_config_entry.unique_id)
     assert device is not None
     # model_type "HT-A9M2" should resolve to "BRAVIA Theatre Quad" via lookup
     assert device.model == "BRAVIA Theatre Quad"
@@ -94,8 +101,7 @@ async def test_device_registry_model_from_zeroconf(
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-    device_registry = dr.async_get(hass)
-    device = device_registry.async_get_device(identifiers={(DOMAIN, entry.unique_id)})
+    device = get_device(hass, entry, entry.unique_id)
     assert device is not None
     assert device.model == "BRAVIA Theatre Quad"
 
@@ -113,10 +119,7 @@ async def test_device_registry_mac_connection(
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
-    device_registry = dr.async_get(hass)
-    device = device_registry.async_get_device(
-        identifiers={(DOMAIN, mock_config_entry.unique_id)}
-    )
+    device = get_device(hass, mock_config_entry, mock_config_entry.unique_id)
     assert device is not None
     assert (CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff") in device.connections
 
@@ -140,9 +143,7 @@ async def test_device_registry_updates_existing_device(
     )
 
     # Verify stale values are set
-    device = device_registry.async_get_device(
-        identifiers={(DOMAIN, mock_config_entry.unique_id)}
-    )
+    device = get_device(hass, mock_config_entry, mock_config_entry.unique_id)
     assert device is not None
     assert device.model == "Bravia Theatre"
     assert device.manufacturer == "Sony"
@@ -152,9 +153,7 @@ async def test_device_registry_updates_existing_device(
         await hass.config_entries.async_setup(mock_config_entry.entry_id)
         await hass.async_block_till_done()
 
-    device = device_registry.async_get_device(
-        identifiers={(DOMAIN, mock_config_entry.unique_id)}
-    )
+    device = get_device(hass, mock_config_entry, mock_config_entry.unique_id)
     assert device is not None
     assert device.model == "BRAVIA Theatre Quad"
     assert device.manufacturer == "SONY"
@@ -196,14 +195,10 @@ async def test_backfill_fetches_identity(
     # unique_id should be migrated from IP to serial
     assert mock_config_entry.unique_id == "1234567"
 
-    device_registry = dr.async_get(hass)
-    device = device_registry.async_get_device(identifiers={(DOMAIN, "1234567")})
+    device = get_device(hass, mock_config_entry, "1234567")
     assert device is not None
     assert device.serial_number == "1234567"
-    assert (
-        device_registry.async_get_device(identifiers={(DOMAIN, "192.168.1.100")})
-        is None
-    )
+    assert get_device(hass, mock_config_entry, "192.168.1.100") is None
 
 
 @pytest.mark.usefixtures("mock_bravia_quad_client")
@@ -263,12 +258,9 @@ def test_get_device_info_returns_identifiers_only() -> None:
 
     device_info = get_device_info(entry)
 
-    assert device_info["identifiers"] == {(DOMAIN, "192.168.1.100")}
     # Entity-level DeviceInfo must NOT include metadata that would
     # overwrite the values set by __init__.py during device creation
-    assert "manufacturer" not in device_info
-    assert "model" not in device_info
-    assert "name" not in device_info
+    assert device_info == dr.DeviceInfo(identifiers={(DOMAIN, "192.168.1.100")})
 
 
 def test_get_device_info_without_unique_id_raises() -> None:
@@ -353,20 +345,18 @@ async def test_migrate_device_identifier(
     )
 
     # Verify old device exists
-    old_device = device_registry.async_get_device(identifiers={(DOMAIN, old_entry_id)})
+    old_device = get_device(hass, entry, old_entry_id)
     assert old_device is not None
 
     # Run migration
     migrate_legacy_identifiers(hass, entry)
 
     # Old identifier should no longer exist
-    old_device_after = device_registry.async_get_device(
-        identifiers={(DOMAIN, old_entry_id)}
-    )
+    old_device_after = get_device(hass, entry, old_entry_id)
     assert old_device_after is None
 
     # New identifier should exist
-    new_device = device_registry.async_get_device(identifiers={(DOMAIN, new_unique_id)})
+    new_device = get_device(hass, entry, new_unique_id)
     assert new_device is not None
 
 
@@ -653,11 +643,8 @@ async def test_migrate_from_ip_based_device_and_entities(
 
     migrate_legacy_identifiers(hass, entry)
 
-    assert device_registry.async_get_device(identifiers={(DOMAIN, legacy_ip)}) is None
-    assert (
-        device_registry.async_get_device(identifiers={(DOMAIN, target_serial)})
-        is not None
-    )
+    assert get_device(hass, entry, legacy_ip) is None
+    assert get_device(hass, entry, target_serial) is not None
     assert entity_registry.async_get_entity_id("switch", DOMAIN, old_unique_id) is None
     assert (
         entity_registry.async_get_entity_id("switch", DOMAIN, f"{target_serial}_power")
@@ -703,11 +690,8 @@ async def test_migrate_from_mac_based_device_and_entities(
 
     migrate_legacy_identifiers(hass, entry)
 
-    assert device_registry.async_get_device(identifiers={(DOMAIN, legacy_mac)}) is None
-    assert (
-        device_registry.async_get_device(identifiers={(DOMAIN, target_serial)})
-        is not None
-    )
+    assert get_device(hass, entry, legacy_mac) is None
+    assert get_device(hass, entry, target_serial) is not None
     assert entity_registry.async_get_entity_id("switch", DOMAIN, old_unique_id) is None
     assert (
         entity_registry.async_get_entity_id("switch", DOMAIN, f"{target_serial}_power")
@@ -831,11 +815,8 @@ async def test_setup_ip_entry_migrates_without_duplicates(
 
     assert entry.unique_id == target_serial
 
-    assert device_registry.async_get_device(identifiers={(DOMAIN, legacy_ip)}) is None
-    assert (
-        device_registry.async_get_device(identifiers={(DOMAIN, target_serial)})
-        is not None
-    )
+    assert get_device(hass, entry, legacy_ip) is None
+    assert get_device(hass, entry, target_serial) is not None
 
     bravia_entities = [
         e

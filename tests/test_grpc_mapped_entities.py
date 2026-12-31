@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.components.number import NumberMode
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, State
-from homeassistant.helpers.restore_state import StoredState, async_get
+from pytest_homeassistant_custom_component.common import mock_restore_cache
 
 from custom_components.bravia_quad.const import (
     DOMAIN,
@@ -693,11 +692,7 @@ async def test_notify_only_mapped_switch_restores_on_added(
     entity.async_write_ha_state = MagicMock()
     grpc_client.merge_notify_cache = MagicMock()
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "on"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "on")])
 
     await entity.async_added_to_hass()
 
@@ -720,11 +715,7 @@ async def test_notify_only_mapped_select_restores_on_added(
     entity.async_write_ha_state = MagicMock()
     grpc_client.merge_notify_cache = MagicMock()
 
-    async_get(hass).last_states[entity.entity_id] = StoredState(
-        State(entity.entity_id, "auto"),
-        None,
-        datetime.now(tz=UTC),
-    )
+    mock_restore_cache(hass, [State(entity.entity_id, "auto")])
 
     await entity.async_added_to_hass()
 
