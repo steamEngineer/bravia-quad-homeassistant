@@ -45,6 +45,8 @@ from .grpc_value_normalize import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from homeassistant.config_entries import ConfigEntry
 
     from .bravia_grpc_client import BraviaGrpcClientAsync
@@ -277,17 +279,18 @@ def _parse_available_values(raw: Any) -> list[str] | None:
         try:
             parsed = json.loads(text)
             if isinstance(parsed, list):
-                return [str(item).strip() for item in parsed if str(item).strip()]
+                return _normalize_sources(str(item).strip() for item in parsed)
         except (json.JSONDecodeError, TypeError, ValueError):
             pass
-    separator = "," if "," in text else None
-    if separator:
-        parts = [part.strip() for part in text.split(separator)]
-    else:
-        parts = re.split(r"\s+", text)
-    values = [part for part in parts if part]
-    normalized = []
-    for value in values or []:
+    if "," in text:
+        return _normalize_sources(part.strip() for part in text.split(","))
+    return _normalize_sources(re.split(r"\s+", text))
+
+
+def _normalize_sources(values: Iterable[str]) -> list[str] | None:
+    """Map device input names to HA sources, without blanks or duplicates."""
+    normalized: list[str] = []
+    for value in values:
         mapped = normalize_input_source(value)
         if mapped and mapped not in normalized:
             normalized.append(mapped)
@@ -737,8 +740,25 @@ class BraviaGrpcMediaPlayer(
             self._clear_source_context_metadata()
             self._seed_metadata_from_cache()
 
+    async def _on_volume_update(self, value: Any) -> None:
+        """Apply a volume notification."""
+        if self.should_suppress_volume_notification():
+            return
+        if value is None:
+            # A change of another level can arrive without a value. Ask the device
+            # before reading it as zero, as the volume number entity does.
+            value = await self._grpc_client.async_get_states_single_path(_PATH_VOLUME)
+        try:
+            volume = int(value) if value is not None else 0
+        except (TypeError, ValueError):
+            return
+        if 0 <= volume <= MAX_VOLUME:
+            self._attr_volume_level = volume / MAX_VOLUME
+        self.async_write_ha_state()
+
     async def _on_path_update(self, path: str, value: Any) -> None:
-        if path == _PATH_VOLUME and self.should_suppress_volume_notification():
+        if path == _PATH_VOLUME:
+            await self._on_volume_update(value)
             return
         mapping = self._mapping(path)
         normalized = normalize_grpc_value(
@@ -752,15 +772,6 @@ class BraviaGrpcMediaPlayer(
             if normalized is None:
                 return
             self._attr_is_volume_muted = normalized == MUTE_ON
-        elif path == _PATH_VOLUME:
-            if normalized is None:
-                return
-            try:
-                volume = int(normalized)
-                if 0 <= volume <= MAX_VOLUME:
-                    self._attr_volume_level = volume / MAX_VOLUME
-            except (TypeError, ValueError):
-                return
         elif path == _PATH_SOUND_EFFECT:
             mode = normalize_grpc_value(self._mapping(path), value)
             sound_mode_list = self._attr_sound_mode_list or []
@@ -931,12 +942,8 @@ class BraviaGrpcMediaPlayer(
             self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
-        """Register gRPC callbacks and backfill playback state."""
+        """Backfill playback state once the base class registered the callbacks."""
         await super().async_added_to_hass()
-        self._grpc_client.add_state_callback(self._grpc_state_callback)
-        self.async_on_remove(
-            lambda: self._grpc_client.remove_state_callback(self._grpc_state_callback)
-        )
         self.async_on_remove(self._cancel_volume_transition)
 
         def _cancel_position_write() -> None:
